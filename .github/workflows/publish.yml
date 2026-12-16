@@ -1,19 +1,68 @@
 name: Publish to npm
+
+# 自动发布到 npm。两种触发任一即可：
+#   1. 创建 Release（published）——推荐；
+#   2. 推送 v* tag（tag 必须与 package.json 的 version 一致）。
+#
+# 幂等：`gh release create` 会同时推 tag 和发 release，两个触发器几乎同一秒
+# 启动。用三层防止重复发布 / 假失败：
+#   1. concurrency 让同一 tag 的两次触发串行；
+#   2. 发布前查 registry，已存在的版本直接跳过（本地先发过也不会挂）；
+#   3. 万一撞 E409（check 与 publish 之间别人刚发了），当作成功。
 on:
-  push:
-    tags: ['v*']
   release:
     types: [published]
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: npm-publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 20
-          registry-url: https://registry.npmjs.org/
-      - run: npm install
-      - run: npm publish --access public
+          registry-url: https://registry.npmjs.org
+
+      - name: Check whether this version is already on npm
+        id: exists
+        run: |
+          set -eu
+          version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          pkg="$(node -p "require('./package.json').name")"
+          if npm view "$pkg@$version" version >/dev/null 2>&1; then
+            echo "already-published=true" >> "$GITHUB_OUTPUT"
+            echo "$pkg@$version is already on npm; skipping publish."
+          else
+            echo "already-published=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish to npm
+        if: steps.exists.outputs.already-published == 'false'
+        run: |
+          set -uo pipefail
+          log="$(mktemp)"
+          if npm publish --access public 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          if grep -q 'E409' "$log" && grep -q 'Cannot publish over' "$log"; then
+            echo "::warning::npm already has this version (E409); treating as success."
+            exit 0
+          fi
+          exit 1
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
