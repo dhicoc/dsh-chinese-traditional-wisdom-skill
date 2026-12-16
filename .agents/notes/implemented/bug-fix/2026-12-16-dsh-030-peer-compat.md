@@ -37,3 +37,21 @@ Bumped 1.3.0 → 1.3.1, tagged `v1.3.1`, closed issue #9.
 - Existing 0.2 hosts are unaffected — the old range is kept as the first arm of the `||`.
 - A git-source install does not follow repo updates automatically; users must re-add / update the bundle to pick up 1.3.1. Noted on the issue.
 - Verification: `npm test` (_selftest.mjs) all PASS after the change; JSON parsed clean via Node.
+
+## Follow-up: the publish CI failed with npm E404 (not a code problem)
+
+After tagging v1.3.1, the `Publish to npm` workflow failed on both triggers with:
+
+```
+npm error code E404
+npm error 404 Not Found - PUT https://registry.npmjs.org/@dhicoc%2fdsh-chinese-traditional-wisdom-skill - Not found
+```
+
+The package existed on the registry (latest 1.3.0) and the old 1.3.0 publish had succeeded 2 months earlier. Root cause: the CI `NPM_TOKEN` secret was created 2026-08-15 — an older 2FA-bypass token that npm has since restricted for direct publishing (`npm profile get` locally also returned 403 with the notice "npm tokens that bypass 2FA are being restricted … for direct publishing"). npm masks publish-authorization failures as E404 on `PUT`, which is why it looked like a missing package.
+
+Resolution, in two parts:
+
+1. Published 1.3.1 from the local CLI (local credential still valid) — registry now shows latest = 1.3.1.
+2. Made `.github/workflows/publish.yml` idempotent, matching `dsh-theme-mineradio`'s hardened workflow: `concurrency` group per tag, a pre-publish `npm view <pkg>@<version>` skip when already published, and E409-tolerated publish. Added `workflow_dispatch` for verification. A manual dispatch run confirmed the skip branch (`@1.3.1 is already on npm; skipping publish.`) and went green.
+
+Note: the historical failed runs were re-run once; `gh run rerun` re-executes the ORIGINAL commit's workflow, so they stayed red (old workflow has no skip step). The fix is verified by the fresh `workflow_dispatch` run on `main`, and applies to all future releases.
